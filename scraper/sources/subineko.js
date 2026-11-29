@@ -21,8 +21,11 @@
 //
 // Víc sezón na jedné stránce: sezóna se vybere podle roku a počtu dílů z AniListu.
 // Nejednoznačné → CHYBA se seznamem sezón, nic se nestáhne (žádné hádání).
-// Web je za Cloudflare — challenge ze serveru se ohlásí srozumitelně (AuthExpired →
-// zbytek domény v běhu se přeskočí a počká).
+// Web je za Cloudflare a IP Hetzneru BLOKUJE (403 „Attention Required … you have been
+// blocked", ověřeno 29.11.). Proto při nastavené AGENT_PROXY (tinyproxy na Forpsi VPS,
+// filtr musí pouštět ^(www\.)?subineko\.cz$) jdou VŠECHNY dotazy přes ni — vlastní
+// spojení přes undici ProxyAgent (kvůli hlavičkám Origin/Referer a souborům > 4 MB).
+// Blokace se ohlásí srozumitelně (AuthExpired → zbytek domény v běhu se přeskočí a počká).
 
 import * as cheerio from 'cheerio';
 import { CONFIG } from '../../config.js';
@@ -31,6 +34,7 @@ import { hostGate } from '../ratelimit.js';
 import { AuthExpired, NotYetAvailable } from '../http.js';
 import { lookupAnilist } from '../anilist.js';
 import { setGroupName } from '../../db.js';
+import { fetch as undiciFetch, ProxyAgent } from 'undici';
 
 export const name = 'subineko.cz';
 const DOMAIN = 'subineko.cz';
@@ -52,9 +56,21 @@ function takeCookies(res) {
 const cookieHeader = () => [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
 let loggedIn = false;
 
+// AGENT_PROXY (česká IP) — Cloudflare blokuje Hetzner; bez proxy jde přímo
+let proxyAgent = null;
+const proxyUrl = () => (CONFIG.agent?.proxy || '').trim();
+function doFetch(url, init) {
+  const p = proxyUrl();
+  if (!p) return fetch(url, init);
+  proxyAgent ||= new ProxyAgent(p);
+  return undiciFetch(url, { ...init, dispatcher: proxyAgent }).catch((e) => {
+    throw new Error(`subineko: proxy ${p} nedostupná (${e.cause?.message || e.message}).`);
+  });
+}
+
 async function req(url, { method = 'GET', body = null, accept = 'text/html', referer = null } = {}) {
   await hostGate(url);
-  const res = await fetch(url, {
+  const res = await doFetch(url, {
     method,
     redirect: 'manual',
     headers: {
@@ -88,14 +104,18 @@ async function getFollow(url, opts = {}) {
 const isLoginUrl = (u) => { try { return new URL(u).pathname === '/login'; } catch { return false; } };
 const pageLoggedIn = (html) => /<form[^>]+action="\/logout"/i.test(html);
 
-// Cloudflare challenge („Just a moment…") místo stránky
+// Cloudflare místo stránky: challenge („Just a moment…") nebo blokace IP
+// („Attention Required! … Sorry, you have been blocked").
 function isChallenge(res, text = '') {
   if (res.headers.get('cf-mitigated') === 'challenge') return true;
-  return [403, 429, 503].includes(res.status) && /just a moment|cf-chl|challenge-platform|cf_chl_/i.test(text);
+  if (![403, 429, 503].includes(res.status)) return false;
+  return /just a moment|cf-chl|challenge-platform|cf_chl_|attention required|you have been blocked|cf-error-details/i.test(text);
 }
 function challengeError() {
-  return new AuthExpired('subineko: Cloudflare blokuje server (challenge „Just a moment…"). Bude potřeba jít přes proxy/agenta.', DOMAIN);
+  const via = proxyUrl() ? `i přes proxy ${proxyUrl()}` : 'IP serveru (nastav AGENT_PROXY s povolenou doménou subineko.cz)';
+  return new AuthExpired(`subineko: Cloudflare blokuje ${via}.`, DOMAIN);
 }
+const pageTitle = (html) => ((String(html).match(/<title>([^<]*)/i) || [])[1] || '').trim();
 
 async function login() {
   const { email, pass } = CONFIG.subineko || {};
@@ -108,7 +128,7 @@ async function login() {
   const html = await g.text();
   if (isChallenge(g, html)) throw challengeError();
   const token = (html.match(/name="csrf_token"\s+value="([^"]+)"/i) || html.match(/value="([^"]+)"\s+name="csrf_token"/i) || [])[1];
-  if (!token) throw new Error('subineko: na přihlašovací stránce není csrf_token (změnil se web?).');
+  if (!token) throw new Error(`subineko: na přihlašovací stránce není csrf_token (HTTP ${g.status}, „${pageTitle(html) || '?'}").`);
 
   // 2) přihlášení (Origin + Referer jsou povinné)
   const body = new URLSearchParams({ csrf_token: token, email, password: pass }).toString();
