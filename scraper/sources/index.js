@@ -15,6 +15,7 @@ import * as legiekondor from './legiekondor.js';
 import * as nyasub from './nyasub.js';
 import * as ojiisans from './ojiisans.js';
 import * as animetitulky from './animetitulky.js';
+import * as subineko from './subineko.js';
 
 const SOURCES = {
   'wosir.cz': wosir,
@@ -32,6 +33,8 @@ const SOURCES = {
   'nyasub.cz': nyasub,
   'ojiisans.top': ojiisans,
   'animetitulky.com': animetitulky,
+  'subineko.cz': subineko,             // Subi-neko (strojový překlad, skupina „… AI")
+  'www.subineko.cz': subineko,
   // 'dalsi-web.cz': dalsiModul,
 };
 

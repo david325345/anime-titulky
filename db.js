@@ -564,6 +564,10 @@ const _setRelease = db.prepare(
 export const setRelease = (sub_id, release) =>
   _setRelease.run({ sub_id, release, quality: classifyQuality(release) });
 
+// přepis skupiny (subineko: „<skupina> AI" — strojový překlad)
+const _setGroupName = db.prepare('UPDATE subs SET group_name=@group_name WHERE sub_id=@sub_id');
+export const setGroupName = (sub_id, group_name) => _setGroupName.run({ sub_id, group_name }).changes;
+
 // Jednorázové doplnění kvality u starších záznamů (spustí se při startu).
 // Zamčené (ruční) hodnoty nechá být, přepisuje jen prázdné.
 export function backfillQuality() {

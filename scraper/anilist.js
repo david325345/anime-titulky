@@ -9,7 +9,7 @@ import { CONFIG } from '../config.js';
 const URL = 'https://graphql.anilist.co';
 const QUERY = `query ($id: Int, $idMal: Int) {
   Media(id: $id, idMal: $idMal, type: ANIME) {
-    id idMal episodes isAdult format
+    id idMal episodes isAdult format seasonYear startDate { year }
     title { romaji english native }
   }
 }`;
@@ -46,6 +46,7 @@ export async function lookupAnilist({ anilistId = null, malId = null } = {}) {
     mal_id: m.idMal || null,
     title: m.title?.romaji || m.title?.english || m.title?.native || null,
     episodes: m.episodes || null,
+    year: m.startDate?.year || m.seasonYear || null,
     isAdult: !!m.isAdult,
   };
 }

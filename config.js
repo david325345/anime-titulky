@@ -148,6 +148,13 @@ export const CONFIG = {
     pass: process.env.HANNYA_PASS || '',
   },
 
+  // subineko.cz (Subi-neko, strojový překlad) — stahování jen pro přihlášené.
+  // SUBINEKO_EMAIL = přihlašovací e-mail, SUBINEKO_PASS = heslo. Login bez captchy.
+  subineko: {
+    email: process.env.SUBINEKO_EMAIL || '',
+    pass: process.env.SUBINEKO_PASS || '',
+  },
+
   // ── Přečas na BD („BD auto") ─────────────────────────────────────────
   // Indexer (mapování ID) — z anilist/mal získáme anidb_id. Má self-signed
   // cert, takže se k němu chodí s vypnutou verifikací certu (jen na tenhle host).
