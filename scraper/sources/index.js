@@ -16,6 +16,7 @@ import * as nyasub from './nyasub.js';
 import * as ojiisans from './ojiisans.js';
 import * as animetitulky from './animetitulky.js';
 import * as subineko from './subineko.js';
+import * as donghuasubs from './donghuasubs.js';
 
 const SOURCES = {
   'wosir.cz': wosir,
@@ -35,6 +36,8 @@ const SOURCES = {
   'animetitulky.com': animetitulky,
   'subineko.cz': subineko,             // Subi-neko (strojový překlad, skupina „… AI")
   'www.subineko.cz': subineko,
+  'donghuasubs.sk': donghuasubs,       // DonghuaSubs (Supabase + MEGA, přihlášení; díly „Bez korekcie" → „… AI")
+  'www.donghuasubs.sk': donghuasubs,
   // 'dalsi-web.cz': dalsiModul,
 };
 

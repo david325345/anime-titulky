@@ -155,6 +155,16 @@ export const CONFIG = {
     pass: process.env.SUBINEKO_PASS || '',
   },
 
+  // donghuasubs.sk (DonghuaSubs, nový web 12/2026 nad Supabase) — titulky jen pro přihlášené.
+  // DONGHUASUBS_EMAIL / DONGHUASUBS_PASS = účet na webu (login bez captchy). Adresa Supabase
+  // a veřejný klíč jsou z JS webu — přes env přepsat jen kdyby je web změnil.
+  donghuasubs: {
+    email: process.env.DONGHUASUBS_EMAIL || '',
+    pass: process.env.DONGHUASUBS_PASS || '',
+    supabaseUrl: (process.env.DONGHUASUBS_SUPABASE_URL || 'https://dhikwdnxdaaqikxvifuo.supabase.co').replace(/\/+$/, ''),
+    supabaseKey: process.env.DONGHUASUBS_SUPABASE_KEY || 'sb_publishable_sem0Ig9WGSmOg2_Vzemszw_zSC0-fhz',
+  },
+
   // ── Přečas na BD („BD auto") ─────────────────────────────────────────
   // Indexer (mapování ID) — z anilist/mal získáme anidb_id. Má self-signed
   // cert, takže se k němu chodí s vypnutou verifikací certu (jen na tenhle host).
