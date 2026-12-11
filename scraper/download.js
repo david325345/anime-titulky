@@ -47,9 +47,16 @@ function contentTypeFor(name) {
   return 'application/octet-stream';
 }
 
+// Menší soubor titulky být nemůžou (nejkratší .srt s jedním řádkem má přes 30 B).
+// Prázdnou odpověď webu (např. wosir u jmen s „&“) tak nevezmeme jako „staženo“.
+export const MIN_SUB_BYTES = 20;
+
 // Sdílené uložení titulku: lokálně (DATA_DIR) + upload na R2 (pokud je nastaven).
 // Vrací {filename, local_path, file_bytes, r2_key, r2_url}.
 export async function saveSubFile(sub, buf, rawName) {
+  if (!buf || buf.length < MIN_SUB_BYTES) {
+    throw new Error(`Stažený soubor je prázdný (${buf ? buf.length : 0} B) — neukládám ho.`);
+  }
   const filename = sanitize(rawName || `sub-${sub.sub_id}.ass`);
   const outName = `${sub.sub_id}__${filename}`; // prefix sub_id proti kolizím názvů
   const epKey = sub.episode != null ? `E${sub.episode}` : 'E_';

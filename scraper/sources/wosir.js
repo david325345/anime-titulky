@@ -24,7 +24,7 @@
 import * as cheerio from 'cheerio';
 import { CONFIG } from '../../config.js';
 import { agentFetch, filenameFromHeaders, cookieHeaderFrom } from '../agent.js';
-import { saveSubFile } from '../download.js';
+import { saveSubFile, MIN_SUB_BYTES } from '../download.js';
 
 export const name = 'wosir.cz';
 
@@ -86,6 +86,35 @@ async function ensureSession() {
 function fileIdFrom(url) {
   const m = String(url).match(/[?&]id=(\d+)/);
   return m ? m[1] : null;
+}
+
+// Cesta z formuláře (./s/Jmeno_1.ass) → přímá adresa souboru na webu.
+// Jméno se posílá doslova (i s „&039;“, jak soubor na disku wosiru opravdu leží), jen zakódované do URL.
+export function directFileUrl(fileToDownload) {
+  const rel = String(fileToDownload).trim().replace(/^\.?\/+/, '');
+  return 'https://www.wosir.cz/' + rel.split('/').map(encodeURIComponent).join('/');
+}
+
+// Standardní HTML entity (&amp; &quot; &#039; &#x27; …) → znaky.
+export function decodeHtml(s) {
+  let out = String(s), prev;
+  do {
+    prev = out;
+    out = out
+      .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+      .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+      .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+  } while (out !== prev);
+  return out;
+}
+
+// Jméno souboru z cesty pro uložení: entity převedené zpět na znaky, včetně
+// wosirovského apostrofu „&039;“ (bez „#“).
+export function fileNameFromPath(fileToDownload) {
+  const name = decodeHtml(String(fileToDownload || '').split('/').pop().trim())
+    .replace(/&(\d+);/g, (_, n) => String.fromCodePoint(Number(n)));
+  return name || null;
 }
 
 // Najde ve stránce anime formulář s daným hiddenid. wosir má ROZBITÉ vnořené
@@ -160,17 +189,39 @@ export async function download(sub) {
 
   const d = await agentFetch(pageUrl, { method: 'POST', body, cookie, follow: true });
   if (d.status !== 200) throw new Error(`wosir: HTTP ${d.status} při stahování titulku.`);
-  const buf = d.buf;
+  let buf = d.buf;
 
-  const head = buf.slice(0, 200).toString('utf8');
-  if (/<html|<!doctype/i.test(head)) {
+  const isHtml = (b) => /<html|<!doctype/i.test(b.slice(0, 200).toString('utf8'));
+  if (isHtml(buf)) {
     throw new Error('wosir: download nevrátil titulek (HTML stránka — vypršela session?).');
   }
 
-  // 4) jméno souboru + release (BD verzi označíme)
+  // Formulář wosiru u některých jmen vrátí prázdný soubor (HTTP 200, 0 B): u jmen
+  // s „&“ (soubory „Dead_Dead_Demon&039;s_…“, „New_PANTY_&…“) i u Frieren s diakritikou.
+  // Soubor ale leží na webu i přímo (./s/… → https://www.wosir.cz/s/…) → stáhneme ho odtud.
+  if (buf.length < MIN_SUB_BYTES) {
+    // Jméno na disku: doslova jako ve formuláři (DDD má na disku opravdu „&039;“),
+    // jinak s dekódovanými HTML entitami („&amp;“ → „&“).
+    const path = form.fileToDownload;
+    const dir = path.slice(0, path.lastIndexOf('/') + 1);
+    const tries = [...new Set([path, dir + decodeHtml(path.slice(dir.length)), dir + fileNameFromPath(path)])];
+    const tried = [];
+    for (const cand of tries) {
+      const url = directFileUrl(cand);
+      const g = await agentFetch(url, { cookie, follow: true });
+      if (g.status === 200 && !isHtml(g.buf) && g.buf.length >= MIN_SUB_BYTES) { buf = g.buf; break; }
+      tried.push(`${url} → HTTP ${g.status}, ${g.buf.length} B`);
+    }
+    if (buf.length < MIN_SUB_BYTES) {
+      throw new Error(`wosir: formulář vrátil prázdný soubor a přímé stažení taky neprošlo (${tried.join('; ')}).`);
+    }
+  }
+
+  // 4) jméno souboru + release (BD verzi označíme). Jméno bereme z cesty na webu:
+  // hlavička ho u „&“ usekne u středníku (Dead_Dead_Demon&amp) a diakritiku rozbije.
   const rawName =
+    fileNameFromPath(form.fileToDownload) ||
     filenameFromHeaders(d.headers) ||
-    form.fileToDownload.split('/').pop() ||
     `wosir-ep${sub.episode}.ass`;
 
   const grp = sub.group_name || 'WoŠir';
