@@ -300,6 +300,50 @@ export function loadLibrary() {
   return lib;
 }
 
+// Přidá fonty do knihovny automaticky (např. fonty přibalené v ZIPu s titulky).
+// files = [{ name, data }]. Uloží se do podsložky `subdir` a přidají se JEN řezy, které
+// knihovna ještě nezná (stejné celé/PostScript jméno, nebo rodina se stejnou vahou
+// a kurzívou) — ručně opravené fonty (doplněné CZ/SK, náhrady) se tak nikdy
+// nepřepíšou ani nezdvojí originálem. Vrací { added: [...], skipped: [...] }.
+const MAX_AUTO_FONT = 40 * 1024 * 1024;
+export function addLibraryFonts(files, { subdir = 'auto' } = {}) {
+  if (!lib.loadedAt) loadLibrary();
+  const root = path.resolve(lib.dir);
+  const added = [];
+  const skipped = [];
+  const fresh = []; // řezy přidané v tomto volání (duplicity uvnitř jednoho ZIPu)
+  const sameStyle = (a, b) => a.weight === b.weight && !!a.italic === !!b.italic;
+  const known = (f) =>
+    f.full.some((n) => lib.byName.has(n)) ||
+    f.ps.some((n) => lib.byName.has(n)) ||
+    f.fam.some((n) => (lib.byFam.get(n) || []).some((g) => sameStyle(g, f))) ||
+    fresh.some((g) => g.fam.some((n) => f.fam.includes(n)) && sameStyle(g, f));
+  const safeSub = String(subdir).replace(/[^\w.-]+/g, '_').replace(/^\.+/, '') || 'auto';
+  for (const { name, data } of files) {
+    const base = path.basename(String(name || '').replace(/\\/g, '/')).replace(/[<>:"|?*\x00-\x1f]/g, '_');
+    if (!base || base.startsWith('.') || !FONT_EXT.test(base)) continue;
+    if (!data?.length || data.length > MAX_AUTO_FONT) { skipped.push(`${base} (velikost)`); continue; }
+    let faces;
+    try { faces = readFontFaces(data); } catch (e) { skipped.push(`${base} (${e.message})`); continue; }
+    faces = faces.filter((f) => f.fam.length || f.full.length || f.ps.length);
+    if (!faces.length) { skipped.push(`${base} (bez jména)`); continue; }
+    if (faces.every(known)) { skipped.push(`${base} (už je v knihovně)`); continue; }
+    let dest = path.join(root, safeSub, base);
+    if (fs.existsSync(dest)) {
+      if (fs.readFileSync(dest).equals(data)) { skipped.push(`${base} (už je v knihovně)`); continue; }
+      const h = crypto.createHash('sha1').update(data).digest('hex').slice(0, 6);
+      dest = path.join(root, safeSub, base.replace(FONT_EXT, (ext) => `-${h}${ext}`));
+      if (fs.existsSync(dest)) { skipped.push(`${base} (už je v knihovně)`); continue; }
+    }
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, data);
+    fresh.push(...faces);
+    added.push(`${path.relative(root, dest).split(path.sep).join('/')} (${faces[0].fam[0] || faces[0].full[0] || faces[0].ps[0]})`);
+  }
+  if (added.length) loadLibrary();
+  return { added, skipped };
+}
+
 // skóre podobnosti řezu jako v libass: rozdíl vah + kurzíva (chybějící kurzíva lacino,
 // nechtěná kurzíva dráž)
 function score(f, weight, italic) {

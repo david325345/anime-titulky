@@ -165,6 +165,19 @@ export const CONFIG = {
     supabaseKey: process.env.DONGHUASUBS_SUPABASE_KEY || 'sb_publishable_sem0Ig9WGSmOg2_Vzemszw_zSC0-fhz',
   },
 
+  // hanabi.fan — API pro přihlášené (Nastavení profilu → Přístupový token, posílá se jako
+  // Authorization: Bearer). HANABI_TOKEN = ten token. Bez tokenu (nebo když API selže) jede
+  // parser postaru přes HANABI_COOKIE. Limity účtu jsou SDÍLENÉ se všemi zařízeními (Kodi…):
+  // ověření + seznamy 60/min, ZIP 10/min a 60/h, nejvýš 2 stažení naráz → držíme se pod nimi.
+  hanabi: {
+    token: (process.env.HANABI_TOKEN || '').trim(),
+    apiUrl: (process.env.HANABI_API_URL || 'https://hanabi.fan/wp-json/hanabi/v1').replace(/\/+$/, ''),
+    listGapMs: Number(process.env.HANABI_LIST_GAP_MS || 1500),     // rozestup dotazů na seznamy
+    zipPerMinute: Number(process.env.HANABI_ZIP_PER_MIN || 8),     // ZIPů za minutu (web: 10)
+    zipPerHour: Number(process.env.HANABI_ZIP_PER_HOUR || 50),     // ZIPů za hodinu (web: 60)
+    maxWaitMs: Number(process.env.HANABI_MAX_WAIT_MS || 90000),    // déle se na volný slot nečeká → další běh
+  },
+
   // ── Přečas na BD („BD auto") ─────────────────────────────────────────
   // Indexer (mapování ID) — z anilist/mal získáme anidb_id. Má self-signed
   // cert, takže se k němu chodí s vypnutou verifikací certu (jen na tenhle host).

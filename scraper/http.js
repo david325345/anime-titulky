@@ -27,6 +27,13 @@ export class NotYetAvailable extends Error {
   constructor(msg) { super(msg); this.name = 'NotYetAvailable'; }
 }
 
+// Web je teď vytížený (vyčerpaný limit API, výpadek serveru). Není to chyba titulku:
+// záznam se neoznačí chybou, zbytek TÉHOŽ webu v tomto běhu se přeskočí a zkusí se
+// při dalším běhu. Ostatní weby stahují dál (na rozdíl od RateLimited, který utne vše).
+export class HostBusy extends Error {
+  constructor(msg, domain) { super(msg); this.name = 'HostBusy'; this.domain = domain || null; }
+}
+
 // náhodná pauza v rozsahu (jitter) — pravidelný rytmus je pro rate-limiter čitelný
 export function throttle() {
   let min = CONFIG.delayMinMs;

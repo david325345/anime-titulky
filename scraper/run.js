@@ -4,7 +4,7 @@ import { getFeed } from './feed.js';
 import { getDetail } from './detail.js';
 import { downloadDirect } from './download.js';
 import { downloadExtern, hasSourceFor } from './sources/index.js';
-import { sleep, throttle, RateLimited, AuthExpired, NotYetAvailable } from './http.js';
+import { sleep, throttle, RateLimited, AuthExpired, NotYetAvailable, HostBusy } from './http.js';
 import {
   getMeta, setMeta, upsertAnime, insertSub, getSub,
   markDownloaded, markFailed, markWaiting, startRun, finishRun,
@@ -357,6 +357,12 @@ async function downloadQueue({ log, stats }) {
         log('  ⛔ ' + e.message + ' — utínám stahování.');
         throw e;
       }
+      if (e instanceof HostBusy) {
+        // web je teď vytížený (limit API, výpadek) → titulek nech čekat, zbytek webu přeskoč
+        deadDomains.add(e.domain || dom);
+        log(`  ⏸ ${e.domain || dom}: ${e.message} → zbylé titulky z tohoto webu počkají na další běh.`);
+        continue;
+      }
       if (e instanceof AuthExpired) {
         // vypršelá cookie/session → označ tenhle titulek a přeskoč zbytek téhož webu
         markFailed(subId, e.message);
@@ -462,6 +468,10 @@ export async function downloadSingle(subId, { log = console.log } = {}) {
         : `${e.message} — zůstává ve frontě, zkusí se při dalším běhu.`;
       log(`⏳ ruční stažení sub ${subId}: ${msg}`);
       return { ok: false, error: msg };
+    }
+    if (e instanceof HostBusy) {
+      log(`⏸ ruční stažení sub ${subId}: ${e.message}`);
+      return { ok: false, error: `${e.message} — zůstává ve frontě, zkus to později.` };
     }
     markFailed(subId, e.message);
     log(`✗ ruční stažení sub ${subId}: ${e.message}`);
