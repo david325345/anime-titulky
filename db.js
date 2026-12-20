@@ -44,17 +44,31 @@ export function subRelease(r) {
   return releaseGroup(r ? r.release : null);
 }
 
-// akihabara.db — samostatný statický archiv (mrtvý web anime.akihabara.cz).
-// READ-ONLY: jen čteme, žádné zápisy. Když soubor chybí, akiDb = null a
-// všechny akihabara dotazy se přeskočí (služba běží dál jen s hiyori).
+// akihabara.db — archiv mrtvých webů (akihabara, TeamNS, NeoExorcist… — zdroj v extern_domain).
+// Služba z něj čte; zapisují do něj JEN ruční opravy přes POST /api/subs/edit (subedit.js).
+// Deník v režimu DELETE = archiv je vždy jeden soubor bez -wal/-shm (importy z PC ho
+// stahují a nahrávají celý přes R2). Když zápis nejde (třeba souborový systém jen pro
+// čtení), otevře se read-only a opravy archivu endpoint odmítne. Když soubor chybí,
+// akiDb = null a všechny akihabara dotazy se přeskočí (služba běží dál jen s hiyori).
 export const akiDbPath = path.join(CONFIG.dataDir, 'akihabara.db');
 export let akiDb = null;
+export let akiWritable = false;
 try {
   if (fs.existsSync(akiDbPath)) {
-    akiDb = new Database(akiDbPath, { readonly: true, fileMustExist: true });
+    let h = null;
+    try {
+      h = new Database(akiDbPath, { fileMustExist: true });
+      h.pragma('journal_mode = DELETE');
+      akiWritable = true;
+    } catch (e) {
+      try { h?.close(); } catch {}
+      console.warn(`[akihabara] zápis do archivu nejde (${e.message}) — otevírám jen pro čtení`);
+      h = new Database(akiDbPath, { readonly: true, fileMustExist: true });
+    }
+    akiDb = h;
     akiDb.pragma('busy_timeout = 8000');
     const n = akiDb.prepare('SELECT COUNT(*) c FROM subs').get().c;
-    console.log(`[akihabara] archiv připojen: ${n} titulků (read-only)`);
+    console.log(`[akihabara] archiv připojen: ${n} titulků (${akiWritable ? 'opravy povolené' : 'read-only'})`);
   } else {
     console.log('[akihabara] /data/akihabara.db nenalezen — archiv se přeskočí');
   }

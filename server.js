@@ -26,6 +26,7 @@ import { r2PublicUrl, r2Get, r2Delete, r2Enabled, gunzipMaybe } from './r2.js';
 import { loadLibrary, library, readFontFaces, FONT_EXT } from './fonts.js';
 import { ensureFonts, ensureFontsFor, servedFonts, fontsEnabled, isAssKey } from './fontjobs.js';
 import { liveDbGzip, backupDbToR2, startDbBackup, restoreDbFromBuffer } from './backup.js';
+import { editSubs } from './subedit.js';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { beginSubsBatch, endSubsBatch, asManualUpload, manualKeyOf } from './notify.js';
@@ -999,6 +1000,19 @@ app.patch('/api/sub/:subId', requireUser1, express.json(), (req, res) => {
     quality: norm(quality), // vyplněná = ruční volba → zamkne se
   });
   res.json({ ok: n > 0 });
+});
+
+// ── Oprava přiřazení titulků (špatné anime / díl, duplicity) — hlavní DB i archiv ──
+// POST { ops: [{ id, anilist|mal, episode } | { id, delete: true }, …], apply?: true }
+// Bez apply jen zkušební výpis (stav před → po, varování). Formát viz subedit.js. Jen user1.
+app.post('/api/subs/edit', requireUser1, express.json({ limit: '1mb' }), async (req, res) => {
+  const { ops, apply } = req.body || {};
+  try {
+    res.json(await editSubs(ops, { apply: apply === true }));
+  } catch (e) {
+    console.error('[oprava]', e.message);
+    res.status(/^Pošli ops|Najednou/.test(e.message) ? 400 : 500).json({ error: e.message });
+  }
 });
 
 // ── Hromadný edit celé sady (stejné anime + jazyk + skupina + release) ──

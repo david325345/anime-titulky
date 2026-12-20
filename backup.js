@@ -4,8 +4,11 @@
 // transakce / WAL) → použijeme better-sqlite3 .backup(), který udělá
 // konzistentní snapshot i za provozu. Snapshot zgzipujeme a nahrajeme na R2.
 //
-// Klíče: db-backups/hiyori-YYYY-MM-DD.db.gz  (jeden na den, přepíše se při
+// Klíče: titulky-db-backup/hiyori-YYYY-MM-DD.db.gz  (jeden na den, přepíše se při
 // opakování téhož dne). Retence: držíme posledních KEEP_BACKUPS, starší mažou.
+// Archiv (akihabara.db) stejně: titulky-db-backup/akihabara-YYYY-MM-DD.db.gz — denně
+// a navíc před každou ruční opravou archivu (subedit.js). Po opravě se přepíše i
+// doručovací kopie akihabara-db-backup/akihabara.db.gz, ze které berou importy z PC.
 //
 // Automaticky 1× denně (viz startDbBackup v server.js).
 
@@ -14,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
-import { db, dbPath } from './db.js';
+import { db, dbPath, akiDb } from './db.js';
 import { r2Put, r2List, r2Delete, r2Enabled } from './r2.js';
 
 const gzip = promisify(zlib.gzip);
@@ -24,19 +27,19 @@ const KEEP_BACKUPS = 7;
 const BACKUP_HOUR = 3; // noční záloha ve 3:00 (lokální čas serveru)
 
 // konzistentní snapshot DB do dočasného souboru → Buffer
-async function snapshotBuffer() {
-  const tmp = path.join(os.tmpdir(), `hiyori-backup-${Date.now()}.db`);
+async function snapshotBuffer(handle = db, name = 'hiyori') {
+  const tmp = path.join(os.tmpdir(), `${name}-backup-${Date.now()}.db`);
   try {
-    await db.backup(tmp); // better-sqlite3: bezpečné i za běhu (kopíruje i WAL)
+    await handle.backup(tmp); // better-sqlite3: bezpečné i za běhu (kopíruje i WAL)
     return fs.readFileSync(tmp);
   } finally {
     try { fs.unlinkSync(tmp); } catch {}
   }
 }
 
-function todayKey() {
+function todayKey(name = 'hiyori') {
   const d = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
-  return `${PREFIX}hiyori-${d}.db.gz`;
+  return `${PREFIX}${name}-${d}.db.gz`;
 }
 
 // Vytvoří zálohu a nahraje na R2. Vrací { key, bytes } nebo hodí chybu.
@@ -50,11 +53,40 @@ export async function backupDbToR2() {
   return { key, bytes: gz.length, raw_bytes: raw.length };
 }
 
+// Doručovací kopie archivu — z ní importy z PC stahují aktuální akihabara.db
+// a sem ji po doplnění zase nahrávají.
+export const AKI_DELIVERY_KEY = 'akihabara-db-backup/akihabara.db.gz';
+
+// Denní záloha archivu (stejné místo a retence jako hiyori). Volá se i před
+// každou ruční opravou archivu — dnešní klíč pak drží stav těsně před ní.
+export async function backupAkiToR2() {
+  if (!r2Enabled()) throw new Error('R2 není nastavené — zálohu nelze nahrát.');
+  if (!akiDb) throw new Error('Archiv (akihabara.db) není připojený.');
+  const raw = await snapshotBuffer(akiDb, 'akihabara');
+  const gz = await gzip(raw);
+  const key = todayKey('akihabara');
+  await r2Put(key, gz, 'application/gzip');
+  await pruneOldBackups('akihabara');
+  return { key, bytes: gz.length, raw_bytes: raw.length };
+}
+
+// Po ruční opravě: aktuální archiv → doručovací kopie na R2 (importy z PC tak
+// nepřepíšou opravy starší verzí).
+export async function syncAkiDeliveryToR2() {
+  if (!r2Enabled()) throw new Error('R2 není nastavené.');
+  if (!akiDb) throw new Error('Archiv (akihabara.db) není připojený.');
+  const raw = await snapshotBuffer(akiDb, 'akihabara');
+  const gz = await gzip(raw);
+  await r2Put(AKI_DELIVERY_KEY, gz, 'application/gzip');
+  return { key: AKI_DELIVERY_KEY, bytes: gz.length, raw_bytes: raw.length };
+}
+
 // Nechá jen posledních KEEP_BACKUPS, starší smaže.
-async function pruneOldBackups() {
+async function pruneOldBackups(name = 'hiyori') {
   const list = await r2List(PREFIX);
+  const re = new RegExp(`${name}-\\d{4}-\\d{2}-\\d{2}\\.db\\.gz$`);
   const backups = list
-    .filter((o) => /hiyori-\d{4}-\d{2}-\d{2}\.db\.gz$/.test(o.key))
+    .filter((o) => re.test(o.key))
     .sort((a, b) => (a.lastModified < b.lastModified ? 1 : -1)); // nejnovější první
   const toDelete = backups.slice(KEEP_BACKUPS);
   for (const o of toDelete) {
@@ -148,6 +180,13 @@ export function startDbBackup(log = console.log) {
       log(`[backup] DB → R2 ${r.key} (${(r.bytes / 1024).toFixed(0)} KB) ${new Date().toISOString()}`);
     } catch (e) {
       log(`[backup] selhalo: ${e.message}`);
+    }
+    if (!akiDb) return;
+    try {
+      const r = await backupAkiToR2();
+      log(`[backup] archiv → R2 ${r.key} (${(r.bytes / 1024).toFixed(0)} KB)`);
+    } catch (e) {
+      log(`[backup] archiv selhal: ${e.message}`);
     }
   };
 

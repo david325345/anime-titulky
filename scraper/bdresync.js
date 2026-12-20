@@ -76,6 +76,23 @@ async function indexerToken() {
   return _tok;
 }
 
+// resolve-ids pro ruční opravy přiřazení (subedit.js): { anilist } nebo { mal } → JSON
+// odpovědi indexeru. Při 401 se jednou znovu přihlásí; jiná chyba než 200 se hodí ven.
+export async function indexerResolveIds(params) {
+  const qs = new URLSearchParams(
+    Object.entries(params).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)])
+  ).toString();
+  let token = await indexerToken().catch(() => null);
+  let r = await indexerRequest(`/api/resolve-ids?${qs}`, { token });
+  if (r.status === 401 && token) {
+    _tok = null;
+    token = await indexerToken().catch(() => null);
+    r = await indexerRequest(`/api/resolve-ids?${qs}`, { token });
+  }
+  if (r.status !== 200 || !r.json) throw new Error(`HTTP ${r.status}: ${String(r.raw || '').slice(0, 200)}`);
+  return r.json;
+}
+
 // rekurzivně najdi anidb ID v libovolném tvaru odpovědi
 function deepFindAnidb(obj, depth = 0) {
   if (obj == null || depth > 6) return null;
