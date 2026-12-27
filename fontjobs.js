@@ -120,7 +120,7 @@ async function processSub(src, id, force) {
       missing: JSON.stringify(r.missing || []),
       note: r.note || null,
     });
-    const emb = [...new Set((r.embedded || []).map((e) => e.font))].join(', ');
+    const emb = [...new Set((r.embedded || []).map((e) => (e.as ? `${e.font} → ${e.as}` : e.font)))].join(', ');
     const miss = [...new Set((r.missing || []).map((m) => m.font))].join(', ');
     console.log(`[fonty] ${src}:${id} ${r.state}${emb ? ` · vloženo: ${emb}` : ''}${miss ? ` · chybí: ${miss}` : ''}`);
   } catch (e) {

@@ -16,6 +16,10 @@
 //  • Font se zmenší jen na použité znaky (harfbuzz přes npm subset-font) a vloží jako
 //    [Fonts] PŘED [Events] — Nuvio (FFmpeg) čte hlavičku zvlášť od dialogů, font za
 //    [Events] by se nenačetl. Fonty, které už v souboru jsou, se nechají být.
+//  • Jméno, pod kterým by přehrávač font nenašel, se v odesílané verzi přepíše. libass
+//    bere u TrueType fontu jen rodinu a celé jméno, PostScript jméno ne (u OTF/CFF zase
+//    naopak ne celé jméno): titulek chce „Base02“, font se jmenuje „Base 02“ → do stylu
+//    a \fn se dá „Base 02“. Font se nemění, originál titulku na R2 také ne.
 //  • Zbytek souboru zůstává bajt po bajtu stejný (i staré soubory v CP1250).
 
 import fs from 'node:fs';
@@ -80,7 +84,8 @@ const OLD_WEIGHTS = { 1: 100, 2: 200, 3: 300, 4: 350, 5: 400, 6: 600, 7: 800, 8:
 
 // Jména (malými písmeny), váha a kurzíva jednoho řezu. libass bere jména jen
 // z Microsoft platformy — když tam font nic nemá, vezme se cokoli.
-function faceInfo(buf, off) {
+// keepCase = jména tak, jak jsou ve fontu (bez převodu na malá písmena).
+function faceInfo(buf, off, keepCase = false) {
   const t = tableDir(buf, off);
   const ms = { fam: new Set(), full: new Set(), ps: new Set() };
   const any = { fam: new Set(), full: new Set(), ps: new Set() };
@@ -102,8 +107,9 @@ function faceInfo(buf, off) {
       if (platform === 3 || platform === 0) s = utf16be(raw);
       else if (platform === 1 && enc === 0) s = raw.toString('latin1');
       else continue;
-      s = s.replace(/\0/g, '').trim().toLowerCase();
+      s = s.replace(/\0/g, '').trim();
       if (!s) continue;
+      if (!keepCase) s = s.toLowerCase();
       any[kind].add(s);
       if (platform === 3) ms[kind].add(s);
     }
@@ -224,12 +230,12 @@ function pruneNameTable(nb) {
 }
 
 // Načte všechny řezy ze souboru fontu (vyhodí chybu, když to není font).
-export function readFontFaces(buf) {
+export function readFontFaces(buf, keepCase = false) {
   const offs = faceOffsets(buf);
   if (!offs.length) throw new Error('prázdná kolekce');
   const sig = buf.toString('latin1', offs[0], offs[0] + 4);
   if (!['\0\x01\0\0', 'OTTO', 'true'].includes(sig)) throw new Error('není TTF/OTF');
-  return offs.map((o, i) => ({ idx: offs.length > 1 ? i : -1, ...faceInfo(buf, o) }));
+  return offs.map((o, i) => ({ idx: offs.length > 1 ? i : -1, ...faceInfo(buf, o, keepCase) }));
 }
 
 // ── knihovna fontů ───────────────────────────────────────────────────────────
@@ -355,11 +361,23 @@ function score(f, weight, italic) {
 const best = (list, weight, italic) =>
   list.reduce((a, f) => (!a || score(f, weight, italic) < score(a, weight, italic) ? f : a), null);
 
+// Najde přehrávač řez pod tímhle jménem? Pravidlo z libass (ass_fontselect.c): rodina
+// vždycky; když sedí jen celé jméno NEBO jen PostScript, platí u CFF (OTF) PostScript
+// a u TrueType celé jméno.
+function playerFinds(f, name) {
+  const n = String(name || '').trim().toLowerCase();
+  if (f.fam.includes(n)) return true;
+  const full = f.full.includes(n);
+  const ps = f.ps.includes(n);
+  return full === ps ? full : f.cff ? ps : full;
+}
+
 export function findFace(name, weight = 400, italic = false) {
   const n = String(name || '').trim().toLowerCase();
   const fam = lib.byFam.get(n);
   if (fam?.length) return best(fam, weight, italic);
-  return lib.byName.get(n)?.[0] || null;
+  const list = lib.byName.get(n);
+  return list?.find((f) => playerFinds(f, n)) || list?.[0] || null;
 }
 
 // shoda proti libovolnému seznamu řezů (fonty, které už v .ass vložené jsou)
@@ -533,6 +551,48 @@ function embeddedFaces(text) {
   return out;
 }
 
+// ── přepsání jména fontu ─────────────────────────────────────────────────────
+
+const ASCII = /^[\x20-\x7e]+$/;
+
+// Jméno, pod kterým přehrávač vložený font najde (celé jméno / PostScript míří přesně na
+// tenhle řez, rodina až když jiné není). Nesmí rozbít zápis v .ass (čárka, \, { }).
+function playerName(data, asciiOnly) {
+  const f = readFontFaces(data, true)[0];
+  const ok = (n) => !/[,\\{}@\r\n]/.test(n) && (!asciiOnly || ASCII.test(n));
+  const list = [...(f.cff ? f.ps : f.full), ...f.fam].filter(ok);
+  return list.find((n) => ASCII.test(n)) || list[0] || null;
+}
+
+// Přepíše jména fontů ve stylech a v \fn. latin = soubor jako latin1 (1 znak = 1 bajt),
+// takže všechno ostatní zůstane bajt po bajtu stejné.
+// rename = Map staré jméno (malými) → nové; decode/encode = bajty ↔ text podle kódování souboru
+function renameFonts(latin, rename, decode, encode) {
+  const swap = (raw) => {
+    const m = /^([ \t]*@?)([^]*?)([ \t]*)$/.exec(raw);
+    const to = rename.get(decode(m[2]).toLowerCase());
+    return to ? m[1] + encode(to) + m[3] : raw;
+  };
+  let section = null;
+  let col = -1; // sloupec Fontname ve stylech
+  return latin.replace(/[^\r\n]+/g, (line) => {
+    const s = line.trim();
+    if (s.startsWith('[') && s.endsWith(']')) { section = s.toLowerCase(); return line; }
+    if (section === '[v4+ styles]' || section === '[v4 styles]') {
+      if (/^format\s*:/i.test(s)) {
+        col = s.replace(/^format\s*:/i, '').split(',').findIndex((x) => x.trim().toLowerCase() === 'fontname');
+      } else if (/^style\s*:/i.test(s) && col > 0) {
+        const v = line.split(',');
+        if (v.length > col) { v[col] = swap(v[col]); return v.join(','); }
+      }
+    } else if (section === '[events]' && /^dialogue\s*:/i.test(s)) {
+      return line.replace(/\{[^}]*\}/g, (block) =>
+        block.replace(/(\\[ \t]*fn)([^\\}]*)/g, (_, tag, name) => tag + swap(name)));
+    }
+    return line;
+  });
+}
+
 // ── zmenšení a vložení ───────────────────────────────────────────────────────
 
 // harfbuzz (wasm) se volá po jednom
@@ -591,7 +651,7 @@ const safeName = (s) => String(s).replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9._
 
 /**
  * Vloží chybějící fonty do .ass. Vstup i výstup jsou Buffery (bajty mimo vložený
- * blok zůstanou beze změny).
+ * blok zůstanou beze změny; jen jméno, které by přehrávač nenašel, se přepíše).
  * Vrací { state, out|null, embedded[], missing[], have[], note? }
  *   state: 'ok' (vše vloženo) | 'missing' (něco chybí i v knihovně) | 'none' (nic
  *          není potřeba — fonty už v souboru jsou / nic se nekreslí) | 'skip' (není ASS)
@@ -601,7 +661,11 @@ export async function embedFonts(buf) {
     return { state: 'skip', out: null, note: 'UTF-16 soubor', embedded: [], missing: [], have: [] };
   }
   let text;
-  try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { text = new TextDecoder('windows-1250').decode(buf); }
+  let utf8 = true;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch {
+    text = new TextDecoder('windows-1250').decode(buf);
+    utf8 = false;
+  }
   if (!/\[Script Info\]/i.test(text) || !/^[ \t]*\[Events\]/im.test(text)) {
     return { state: 'skip', out: null, note: 'není .ass', embedded: [], missing: [], have: [] };
   }
@@ -633,6 +697,7 @@ export async function embedFonts(buf) {
   const lines = [];
   const embedded = [];
   const usedNames = new Set();
+  const rename = new Map();   // jméno v titulku (malými) → jméno, které přehrávač najde
   for (const g of groups.values()) {
     try {
       const { data, full } = await subsetFace(g.face, g.chars, g.wants);
@@ -640,7 +705,15 @@ export async function embedFonts(buf) {
       while (usedNames.has(name)) name = `x${name}`;
       usedNames.add(name);
       lines.push(`fontname: ${name}`, ...uuencode(data));
-      embedded.push({ font: [...g.names].join(', '), file: g.face.file, bytes: data.length, full });
+      const item = { font: [...g.names].join(', '), file: g.face.file, bytes: data.length, full };
+      const inside = readFontFaces(data)[0];
+      for (const n of g.names) {
+        if (playerFinds(inside, n)) continue;
+        const to = playerName(data, !utf8);
+        if (to) { rename.set(n.toLowerCase(), to); item.as = to; }
+        else missing.set(n.toLowerCase(), { font: n, lines: 0, error: 'pod tímhle jménem přehrávač font nenajde' });
+      }
+      embedded.push(item);
     } catch (e) {
       for (const n of g.names) missing.set(n.toLowerCase(), { font: n, lines: 0, error: e.message });
     }
@@ -651,10 +724,16 @@ export async function embedFonts(buf) {
     return { state: miss.length ? 'missing' : 'none', out: null, embedded, missing: miss, have: [...have] };
   }
   // vložení před [Events] na úrovni bajtů — latin1 zachová pozice bajtů 1:1
-  const latin = buf.toString('latin1');
+  let latin = buf.toString('latin1');
+  if (rename.size) {
+    const dec = new TextDecoder(utf8 ? 'utf-8' : 'windows-1250');
+    latin = renameFonts(latin, rename,
+      (raw) => dec.decode(Buffer.from(raw, 'latin1')).trim(),
+      (name) => (utf8 ? Buffer.from(name, 'utf8').toString('latin1') : name));
+  }
   const m = /^[ \t]*\[Events\]/im.exec(latin);
   const nl = latin.includes('\r\n') ? '\r\n' : '\n';
-  const block = Buffer.from(`[Fonts]${nl}${lines.join(nl)}${nl}${nl}`, 'latin1');
-  const out = Buffer.concat([buf.subarray(0, m.index), block, buf.subarray(m.index)]);
+  const block = `[Fonts]${nl}${lines.join(nl)}${nl}${nl}`;
+  const out = Buffer.from(latin.slice(0, m.index) + block + latin.slice(m.index), 'latin1');
   return { state: miss.length ? 'missing' : 'ok', out, embedded, missing: miss, have: [...have] };
 }
